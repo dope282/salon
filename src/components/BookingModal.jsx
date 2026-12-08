@@ -3,6 +3,7 @@ import { useState, useRef, useEffect, useCallback } from 'react';
 import { useAuth } from '@/contexts/AuthContext';
 import { useUI }   from '@/contexts/UIContext';
 import { supabase } from '@/lib/supabase';
+import { CATEGORIES_KEY, parseCategories } from '@/lib/bookingCategories';
 
 const SERVICES_FB = [
   { name:'Lash Extension', price:45000, ico:'👁️' },
@@ -21,11 +22,14 @@ const ARTISTS_FB = [
 const WORK_START = '09:00';   // өдрийн ажлын эхлэл (хуваарьгүй артистад)
 const WORK_END   = '18:00';   // өдрийн ажлын төгсгөл
 const LEAD_MIN   = 20;        // одооноос хамгийн багадаа хэдэн минутын дараа захиалж болох (буфер)
+const SLOT_STEP  = 30;        // захиалагдсан цагийг харуулах алхам (минут)
+const SHORT_MAX_DUR = 60;     // энэ хугацаа хүртэлх үйлчилгээ зөвхөн өдрийн дарааллаар (завсрын эхэнд) цаг авна
+const BOOKING_DAYS = 30;     // одоогоос хэдэн хоногийн дотор захиалж болох
 
 const timeToMin = (t) => { const [h, m] = String(t).split(':').map(Number); return h * 60 + m; };
 const minToTime = (m) => `${String(Math.floor(m / 60)).padStart(2,'0')}:${String(m % 60).padStart(2,'0')}`;
 const MONTHS  = ['Нэгдүгээр сар','Хоёрдугаар сар','Гуравдугаар сар','Дөрөвдүгээр сар','Тавдугаар сар','Зургаадугаар сар','Долдугаар сар','Наймдугаар сар','Есдүгээр сар','Аравдугаар сар','Арван нэгдүгээр сар','Арван хоёрдугаар сар'];
-const INIT_BK = { mode:'service', svcs:[], pkg:null, art:null, date:null, time:null, pay:'qpay' };
+const INIT_BK = { mode:'service', cat:null, svcs:[], pkg:null, art:null, date:null, time:null, pay:'qpay' };
 
 export default function BookingModal() {
   const { user } = useAuth();
@@ -43,6 +47,7 @@ export default function BookingModal() {
   const [packages,        setPackages]        = useState([]);
   const [pkgSvcs,         setPkgSvcs]         = useState({});
   const [artistSchedules, setArtistSchedules] = useState({});
+  const [catsRaw,         setCatsRaw]         = useState(null); // site_settings.booking_categories
   const [bookedSlots,     setBookedSlots]     = useState({}); // { 'artistName|YYYY-MM-DD': [{start,end} мин] }
   const [qr, setQr]       = useState(null);   // QPay { qr_image, urls, bookingId, slotKey, slotStart, slotEnd }
   const [qrPaid, setQrPaid] = useState(false); // төлбөр амжилттай (хэрэглэгч өөрөө хаана)
@@ -53,7 +58,7 @@ export default function BookingModal() {
   // ── Захиалагдсан цагуудыг DB-ээс шинэчлэх (stale дата засах) ──
   const refreshBookedSlots = useCallback(async () => {
     const todayStr = new Date().toISOString().split('T')[0];
-    const maxDay   = new Date(); maxDay.setDate(maxDay.getDate() + 14);
+    const maxDay   = new Date(); maxDay.setDate(maxDay.getDate() + BOOKING_DAYS);
     const maxStr   = maxDay.toISOString().split('T')[0];
     const { data: bkData } = await supabase
       .from('bookings').select('artist_name, booking_date, booking_time, duration_min')
@@ -128,7 +133,7 @@ export default function BookingModal() {
 
   useEffect(() => {
     const todayStr = new Date().toISOString().split('T')[0];
-    const maxDay   = new Date(); maxDay.setDate(maxDay.getDate() + 14);
+    const maxDay   = new Date(); maxDay.setDate(maxDay.getDate() + BOOKING_DAYS);
     const maxStr   = maxDay.toISOString().split('T')[0];
 
     Promise.all([
@@ -139,11 +144,13 @@ export default function BookingModal() {
       supabase.from('packages').select('*').eq('active', true).order('sort_order').order('id'),
       supabase.from('package_services').select('package_id, service_id, services(name_mn, emoji)'),
       supabase.from('artist_schedules').select('*'),
-      // Захиалагдсан цагууд (цуцлаагүй, 14 хоногийн дотор)
+      // Захиалагдсан цагууд (цуцлаагүй, BOOKING_DAYS хоногийн дотор)
       supabase.from('bookings').select('artist_name, booking_date, booking_time, duration_min')
         .neq('status', 'cancelled').gte('booking_date', todayStr).lte('booking_date', maxStr),
-    ]).then(([{ data: aData }, { data: sData }, { data: asData }, { data: apData }, { data: pkgData }, { data: psData }, { data: schedData }, { data: bkData }]) => {
+      supabase.from('site_settings').select('value').eq('key', CATEGORIES_KEY).maybeSingle(),
+    ]).then(([{ data: aData }, { data: sData }, { data: asData }, { data: apData }, { data: pkgData }, { data: psData }, { data: schedData }, { data: bkData }, { data: catData }]) => {
       if (aData?.length) setArtists(aData);
+      setCatsRaw(catData?.value || null);
       if (sData?.length) {
         setServices(sData.map(s => ({ id: s.id, name: s.name_mn, price: s.price_from, ico: s.emoji, img: s.image_url, duration: s.duration_min, deposit: s.deposit || 0 })));
         const nameToId = {};
@@ -332,7 +339,12 @@ export default function BookingModal() {
     showToast('Захиалга баталгаажлаа! Удахгүй уулзана 🎉', 'ok');
   };
 
-  const chgMonth = (dir) => setCalM(m => { let nm = m+dir; if (nm<0){setCalY(y=>y-1);return 11;} if(nm>11){setCalY(y=>y+1);return 0;} return nm; });
+  // Сар солих — он, сарыг хамт тооцно (updater дотор өөр state өөрчлөхгүй)
+  const chgMonth = (dir) => {
+    const d = new Date(calY, calM + dir, 1);
+    setCalY(d.getFullYear());
+    setCalM(d.getMonth());
+  };
   const pickDay  = (d) => setBk(b => ({ ...b, date: new Date(calY, calM, d), time: null }));
 
   // Get artist's schedule for a specific day (or null if no schedule set)
@@ -371,15 +383,40 @@ export default function BookingModal() {
     const dur    = newDuration();
     const overlaps = (s, e) => busy.some(b => s < b.end && b.start < e);
 
-    // Алхам = үйлчилгээний үргэлжлэх хугацаа (90 мин → 09:00, 10:30, 12:00 ...)
-    const step = dur > 0 ? dur : 60;
-    const available = [];
+    // Захиалж болох хамгийн эрт минут (өнөөдөр бол одоо + буфер)
+    const minStart = isToday ? Math.max(winStart, nowMins + LEAD_MIN + 1) : winStart;
+    const fits = (s) => s >= minStart && s + dur <= winEnd && !overlaps(s, s + dur);
+
+    // Захиалагдсан цагуудыг (харуулахад) 30 минут тутмаар тэмдэглэнэ
     const bookedList = [];
-    for (let s = winStart; s + dur <= winEnd; s += step) {
-      if (isToday && s <= nowMins + LEAD_MIN) continue;   // буфер дотор / өнгөрсөн
-      if (overlaps(s, s + dur)) bookedList.push(minToTime(s));
-      else available.push(minToTime(s));
+    for (let s = winStart; s + dur <= winEnd; s += SLOT_STEP) {
+      if (s >= minStart && overlaps(s, s + dur)) bookedList.push(minToTime(s));
     }
+
+    // Сул завсрын эхлэлүүд: өдрийн эхлэх цаг (өнөөдөр бол одоо + буферээс хойшхи эхний 30 минутын цаг)
+    // болон захиалга бүрийн яг дуусах цаг. Өдрийг эхнээс нь дараалан дүүргэнэ.
+    const ceilStep = (m) => Math.ceil(m / SLOT_STEP) * SLOT_STEP;
+    const dayStart = isToday ? Math.max(winStart, ceilStep(minStart)) : winStart;
+    const dayBusy  = busy.filter(b => b.end > winStart && b.start < winEnd);
+    const gapStarts = [...new Set([dayStart, ...dayBusy.map(b => b.end)])]
+      .filter(s => s >= dayStart && !busy.some(b => b.start <= s && s < b.end))
+      .sort((a, b) => a - b);
+
+    const slots = new Set();
+    if (dur <= SHORT_MAX_DUR) {
+      // Богино үйлчилгээ (≤ 60 мин): зөвхөн сул завсрын эхэнд — 09:00, дараа нь өмнөх захиалга дуусах цагт
+      gapStarts.filter(fits).forEach(s => slots.add(s));
+    } else {
+      // Урт үйлчилгээ (> 60 мин): завсар бүрийн эхнээс үйлчилгээний хугацаагаар алхана
+      // жишээ нь 90 мин, 09:00–10:00 захиалгатай → 10:00, 11:30, 13:00, 14:30, 16:00
+      gapStarts.forEach(g => {
+        for (let s = g; s + dur <= winEnd; s += dur) {
+          if (!fits(s)) break;          // дараагийн захиалгад тулвал энэ завсар дуусна
+          slots.add(s);
+        }
+      });
+    }
+    const available = [...slots].sort((a, b) => a - b).map(minToTime);
     return { available, booked: bookedList };
   };
 
@@ -387,7 +424,7 @@ export default function BookingModal() {
     const fd    = new Date(calY, calM, 1).getDay();
     const dim   = new Date(calY, calM+1, 0).getDate();
     const today = new Date(); today.setHours(0,0,0,0);
-    const maxDt = new Date(today); maxDt.setDate(today.getDate() + 14); // 14 хоногийн хязгаар
+    const maxDt = new Date(today); maxDt.setDate(today.getDate() + BOOKING_DAYS); // захиалах боломжтой хоногийн хязгаар
     const cells = [];
     for (let i=0; i<fd; i++) cells.push(<button key={`e${i}`} className="cal-d cal-empty aspect-square rounded-full border-none bg-transparent cursor-default pointer-events-none" disabled />);
     for (let d=1; d<=dim; d++) {
@@ -401,7 +438,7 @@ export default function BookingModal() {
       const disabled = past || beyond || isOff;
       cells.push(
         <button key={d} onClick={() => !disabled && pickDay(d)} disabled={disabled}
-          title={isOff ? 'Артист амарна' : beyond ? '14 хоногоос хэтэрсэн' : ''}
+          title={isOff ? 'Артист амарна' : beyond ? `${BOOKING_DAYS} хоногоос хэтэрсэн` : ''}
           className={`cal-d aspect-square rounded-full border-none text-xs flex items-center justify-center transition-all ${disabled ? 'cursor-not-allowed' : 'cursor-pointer'} ${isSel ? 'cal-sel' : isT && !disabled ? 'cal-today' : isOff ? 'bg-red-50 !text-red-300' : beyond || past ? '!text-pink-200' : 'bg-transparent text-pink-200'}`}>
           {d}
         </button>
@@ -451,6 +488,14 @@ export default function BookingModal() {
           const filteredPackages = preArtist
             ? packages.filter(p => (artistPkgMap[preArtist.id] || []).includes(p.id))
             : packages;
+          // Админаас тохируулсан ангиллууд — хоосон ангиллыг нууна
+          const cats = parseCategories(catsRaw, services.map(s => s.id))
+            .map(c => ({ ...c, items: c.type === 'packages' ? filteredPackages : filteredServices.filter(s => c.service_ids.includes(s.id)) }))
+            .filter(c => c.items.length > 0);
+          const activeCat = cats.find(c => c.id === bk.cat)
+            || (bk.mode === 'package' ? cats.find(c => c.type === 'packages') : null)
+            || cats[0];
+          const catServices = activeCat?.type === 'services' ? activeCat.items : [];
           return (
           <div className="sc active">
             <H3>Үйлчилгээ сонгох</H3>
@@ -463,32 +508,28 @@ export default function BookingModal() {
             )}
 
             {/* Mode tabs */}
-            <div className="flex gap-1.5 p-1 bg-[#606060] rounded-2xl mb-6 max-[640px]:mb-4">
-              {[['service','✂️','Үйлчилгээ'],['package','🎁','Багц']].map(([m, ico, lbl]) => (
-                <button key={m} onClick={() => setBk(b => ({ ...b, mode:m, svcs:[], pkg:null }))}
-                  className={`flex-1 flex items-center justify-center gap-2 py-2.5 rounded-xl text-sm font-semibold transition-all border-none cursor-pointer ${bk.mode===m ? 'bg-[#606060] text-pink-200 shadow-sm' : 'bg-transparent text-pink-200 hover:text-shadow-pink-400'}`}>
-                  {ico} {lbl}
-                </button>
-              ))}
+            {/* Ангиллын чипүүд — багтахгүй бол дараагийн мөр рүү шилжинэ */}
+            <div className="cat-chips flex flex-wrap gap-1.5 mb-5 max-[640px]:gap-2 max-[640px]:mb-4">
+              {cats.map(c => {
+                const on = activeCat?.id === c.id;
+                return (
+                  <button key={c.id} onClick={() => setBk(b => ({ ...b, cat: c.id, mode: c.type === 'packages' ? 'package' : 'service', svcs:[], pkg:null }))}
+                    className={`flex-shrink-0 whitespace-nowrap select-none px-3 py-2 rounded-full text-xs font-semibold max-[640px]:px-4 max-[640px]:text-[13px] border-[1.5px] transition-all cursor-pointer ${on ? 'bg-gradient-to-br from-[#FF3399] to-[#ff5fae] border-transparent text-white shadow-[0_3px_10px_rgba(255,51,153,.4)]' : 'bg-transparent border-pink-200/40 text-pink-200 hover:border-pink hover:text-white'}`}>
+                    {c.name}
+                  </button>
+                );
+              })}
             </div>
 
-            {/* Service mode — multi-select */}
-            {bk.mode === 'service' && (<>
-            <div className="flex items-center justify-between mb-4">
-              <span className="text-sm text-pink-200">Нэг ба түүнээс дээш сонгоно уу</span>
-              {bk.svcs.length > 0 && (
-                <span className="bg-pink text-white text-xs font-bold px-3 py-1 rounded-full flex-shrink-0">
-                  {bk.svcs.length} сонгогдлоо
-                </span>
-              )}
-            </div>
+            {/* Service mode — нэг үйлчилгээ сонгоно */}
+            {activeCat?.type === 'services' && (<>
             <div className="grid grid-cols-3 gap-3.5 max-[900px]:grid-cols-2 max-[640px]:grid-cols-2 max-[640px]:gap-2">
-              {filteredServices.map((s, i) => {
+              {catServices.map((s, i) => {
                 const sel = bk.svcs.some(v => v.name === s.name);
                 return (
                   <div key={i} onClick={() => setBk(b => ({
                     ...b,
-                    svcs: sel ? b.svcs.filter(v => v.name !== s.name) : [...b.svcs, s],
+                    svcs: sel ? [] : [s],
                   }))}
                     className={`border-2 rounded-2xl p-4 cursor-pointer transition-all flex items-center gap-3 relative max-[640px]:p-3 max-[640px]:gap-2.5 ${sel ? 'border-pink bg-[#606060]' : 'border-gray-200 hover:border-pink-light hover:bg-[#606060]'}`}>
                     {sel && (
@@ -527,7 +568,7 @@ export default function BookingModal() {
             </>)}
 
             {/* Package mode */}
-            {bk.mode === 'package' && (
+            {activeCat?.type === 'packages' && (
               filteredPackages.length === 0 ? (
                 <div className="text-center py-12 text-pink-400">
                   <div className="text-4xl mb-3">🎁</div>

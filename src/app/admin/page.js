@@ -12,6 +12,7 @@ import ProductsManager from '@/components/admin/ProductsManager';
 import ArtistsManager  from '@/components/admin/ArtistsManager';
 import ServicesManager  from '@/components/admin/ServicesManager';
 import PackagesManager from '@/components/admin/PackagesManager';
+import CategoriesManager from '@/components/admin/CategoriesManager';
 import CustomersManager  from '@/components/admin/CustomersManager';
 import TrainingsManager  from '@/components/admin/TrainingsManager';
 import PaymentsManager   from '@/components/admin/PaymentsManager';
@@ -19,7 +20,7 @@ import ReportsManager    from '@/components/admin/ReportsManager';
 
 const VIEW_TITLES = {
   dashboard:'Хяналтын самбар', appointments:'Захиалгууд', products:'Бүтээгдэхүүн',
-  customers:'Үйлчлүүлэгчид',  artists:'Артистууд', services:'Үйлчилгээнүүд', packages:'Багц үйлчилгээ',
+  customers:'Үйлчлүүлэгчид',  artists:'Артистууд', services:'Үйлчилгээнүүд', categories:'Үйлчилгээний ангилал', packages:'Багц үйлчилгээ',
   trainings:'Сургалтууд',
   payments:'Төлбөрүүд',        reports:'Тайлан',          settings:'Тохиргоо',
 };
@@ -109,6 +110,7 @@ export default function AdminPage() {
         {view === 'artists'      && <ArtistsManager showToast={showToast} />}
         {view === 'services'     && <ServicesManager showToast={showToast} />}
         {view === 'packages'     && <PackagesManager showToast={showToast} />}
+        {view === 'categories'   && <CategoriesManager showToast={showToast} />}
         {view === 'customers'    && <CustomersManager showToast={showToast} />}
         {view === 'trainings'    && <TrainingsManager showToast={showToast} />}
         {view === 'payments'     && <PaymentsManager bookings={bookings} onRefresh={loadBookings} showToast={showToast} />}
@@ -129,7 +131,7 @@ export default function AdminPage() {
           </div>
         )}
 
-        {!['dashboard','appointments','products','artists','services','packages','customers','trainings','payments','reports','settings'].includes(view) && (
+        {!['dashboard','appointments','products','artists','services','categories','packages','customers','trainings','payments','reports','settings'].includes(view) && (
           <div className="bg-white rounded-[24px] p-6 shadow-sm flex flex-col items-center justify-center min-h-[300px] gap-4 text-gray-500">
             <div className="text-5xl">🚧</div>
             <div className="text-base font-semibold">{VIEW_TITLES[view]} — Удахгүй нэмэгдэнэ</div>

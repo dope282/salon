@@ -36,6 +36,7 @@ export default function BookingsTable({ bookings, onRefresh, showToast }) {
   const [updating, setUpdating] = useState(null);
   const [artists,  setArtists]  = useState([]);
   const [services, setServices] = useState([]);
+  const [packages, setPackages] = useState([]);
   const [showAdd,  setShowAdd]  = useState(false);
   const [saving,   setSaving]   = useState(false);
   const [m,        setM]        = useState(EMPTY_MANUAL);
@@ -61,8 +62,9 @@ export default function BookingsTable({ bookings, onRefresh, showToast }) {
       supabase.from('artists').select('id, name').eq('active', true).order('id'),
       supabase.from('services').select('name_mn, duration_min, price_from').eq('active', true).order('id'),
       supabase.from('artist_schedules').select('*'),
-    ]).then(([{ data: a }, { data: s }, { data: sch }]) => {
-      setArtists(a || []); setServices(s || []);
+      supabase.from('packages').select('id, name, price, duration_min').eq('active', true).order('sort_order').order('id'),
+    ]).then(([{ data: a }, { data: s }, { data: sch }, { data: p }]) => {
+      setArtists(a || []); setServices(s || []); setPackages(p || []);
       const map = {};
       (sch || []).forEach(r => { if (!map[r.artist_id]) map[r.artist_id] = []; map[r.artist_id].push(r); });
       setSchedMap(map);
@@ -97,12 +99,22 @@ export default function BookingsTable({ bookings, onRefresh, showToast }) {
   }, [m.artist, m.date, m.duration, artists, schedMap, bookings]);
 
   const setMF     = (k, v) => setM(prev => ({ ...prev, [k]: v }));
-  const pickService = (name) => {
-    const svc = services.find(s => s.name_mn === name);
-    setM(prev => ({ ...prev, service: name, time: '',
+  // Үйлчилгээ эсвэл багц сонгох — багцыг хэрэглэгчийн захиалгатай адил "🎁 Нэр" хэлбэрээр хадгална
+  const PKG_PREFIX = '🎁 ';
+  const pickService = (value) => {
+    if (value.startsWith(PKG_PREFIX)) {
+      const pkg = packages.find(p => PKG_PREFIX + p.name === value);
+      setM(prev => ({ ...prev, service: value, time: '',
+        duration: pkg?.duration_min ? String(pkg.duration_min) : prev.duration,
+        price:    pkg?.price        ? String(pkg.price)        : prev.price }));
+      return;
+    }
+    const svc = services.find(s => s.name_mn === value);
+    setM(prev => ({ ...prev, service: value, time: '',
       duration: svc?.duration_min ? String(svc.duration_min) : prev.duration,
       price:    svc?.price_from   ? String(svc.price_from)   : prev.price }));
   };
+  const serviceOptionValues = [...services.map(s => s.name_mn), ...packages.map(p => PKG_PREFIX + p.name)];
 
   const saveManual = async () => {
     if (!/^[0-9]{8}$/.test(m.phone.trim())) { showToast('Утасны дугаар 8 оронтой байх ёстой', 'err'); return; }
@@ -330,10 +342,17 @@ export default function BookingsTable({ bookings, onRefresh, showToast }) {
                   </select>
                 </div>
                 <div style={{ gridColumn:'1 / -1' }}>
-                  <label style={lbl}>Үйлчилгээ *</label>
-                  <select value={services.some(s => s.name_mn === m.service) ? m.service : ''} onChange={e => pickService(e.target.value)} style={inp}>
+                  <label style={lbl}>Үйлчилгээ / Багц *</label>
+                  <select value={serviceOptionValues.includes(m.service) ? m.service : ''} onChange={e => pickService(e.target.value)} style={inp}>
                     <option value="">— Сонгох —</option>
-                    {services.map(s => <option key={s.name_mn} value={s.name_mn}>{s.name_mn}</option>)}
+                    <optgroup label="Үйлчилгээ">
+                      {services.map(s => <option key={s.name_mn} value={s.name_mn}>{s.name_mn}</option>)}
+                    </optgroup>
+                    {packages.length > 0 && (
+                      <optgroup label="Багц">
+                        {packages.map(p => <option key={p.id} value={PKG_PREFIX + p.name}>{PKG_PREFIX + p.name}</option>)}
+                      </optgroup>
+                    )}
                   </select>
                 </div>
                 <div>

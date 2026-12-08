@@ -10,6 +10,7 @@ export default function Sidebar({ view, onSwitch, adminEmail, onLogout, isOpen, 
   ];
   const mgmt = [
     { id:'services',  icon:'fas fa-star',         label:'Үйлчилгээнүүд' },
+    { id:'categories', icon:'fas fa-layer-group', label:'Үйлчилгээний ангилал' },
     { id:'trainings', icon:'fas fa-graduation-cap', label:'Сургалтууд' },
     { id:'payments',  icon:'fas fa-credit-card',   label:'Төлбөрүүд' },
     { id:'reports',   icon:'fas fa-chart-bar',     label:'Тайлан' },
