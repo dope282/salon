@@ -3,21 +3,17 @@ import { useEffect, useState, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
 import { useAuth }  from '@/contexts/AuthContext';
 import { supabase } from '@/lib/supabase';
-import TimeSelect   from '@/components/admin/TimeSelect';
+import WeekScheduleEditor from '@/components/admin/WeekScheduleEditor';
+import { defaultWeek, dayFromRow, rowFromDay } from '@/lib/schedule';
 
-const DAYS = [
-  { day:1, label:'Даваа' }, { day:2, label:'Мягмар' }, { day:3, label:'Лхагва' },
-  { day:4, label:'Пүрэв' }, { day:5, label:'Баасан' }, { day:6, label:'Бямба' }, { day:0, label:'Ням' },
-];
-const DEFAULT_SCHEDULE = DAYS.map(d => ({
-  ...d, active: d.day >= 1 && d.day <= 5, start: '09:00', end: '18:00',
-}));
+const DEFAULT_SCHEDULE = defaultWeek();
 
 const STATUS = {
   pending:   { label:'Хүлээгдэж буй', bg:'#FEF3C7', fg:'#B45309' },
   confirmed: { label:'Баталгаажсан',  bg:'#DCFCE7', fg:'#15803D' },
   cancelled: { label:'Цуцлагдсан',    bg:'#FEE2E2', fg:'#DC2626' },
   completed: { label:'Дууссан',        bg:'#F3F4F6', fg:'#6B7280' },
+  no_show:   { label:'Ирээгүй',        bg:'#F5F3FF', fg:'#6B21A8' },
 };
 
 export default function ArtistPage() {
@@ -52,7 +48,7 @@ export default function ArtistPage() {
       data.forEach(r => { dbMap[r.day_of_week] = r; });
       setSchedule(DEFAULT_SCHEDULE.map(d => {
         const r = dbMap[d.day];
-        return r ? { ...d, active: r.is_active, start: r.start_time, end: r.end_time } : d;
+        return dayFromRow(d, r);
       }));
     } else {
       setSchedule([...DEFAULT_SCHEDULE]);
@@ -80,7 +76,7 @@ export default function ArtistPage() {
     setSaving(true);
     await supabase.from('artist_schedules').delete().eq('artist_id', artist.id);
     const { error } = await supabase.from('artist_schedules').insert(
-      schedule.map(d => ({ artist_id: artist.id, day_of_week: d.day, start_time: d.start, end_time: d.end, is_active: d.active }))
+      schedule.map(d => rowFromDay(artist.id, d))
     );
     setSaving(false);
     if (error) showToast('Алдаа: ' + error.message, 'err');
@@ -142,7 +138,7 @@ export default function ArtistPage() {
         {b.notes && <div style={{ fontSize:12, color:'var(--gray-500)', fontStyle:'italic', borderTop:'1px solid var(--gray-100)', paddingTop:6 }}>📝 {b.notes}</div>}
 
         {/* Дуусгах үйлдэл — зөвхөн дуусаагүй/цуцлагдаагүй захиалгад */}
-        {b.status !== 'completed' && b.status !== 'cancelled' && (
+        {b.status !== 'completed' && b.status !== 'cancelled' && b.status !== 'no_show' && (
           <div style={{ borderTop:'1px solid var(--gray-100)', paddingTop:10, marginTop:2 }}>
             {confirmId === b.id ? (
               <div style={{ display:'flex', gap:8, alignItems:'center', flexWrap:'wrap' }}>
@@ -210,26 +206,7 @@ export default function ArtistPage() {
             <div style={{ fontSize:13, color:'var(--gray-500)', marginBottom:14 }}>
               Ажиллах өдөр, цагаа тохируулна уу. Үйлчлүүлэгчид зөвхөн идэвхтэй өдрийн боломжит цагаар захиална.
             </div>
-            <div style={{ display:'flex', flexDirection:'column', gap:8 }}>
-              {schedule.map((d, i) => (
-                <div key={d.day} style={{ display:'flex', alignItems:'center', gap:12, padding:'10px 14px', borderRadius:12, background: d.active ? '#fff' : 'var(--gray-100)', border:`1.5px solid ${d.active ? 'var(--gray-200)' : 'var(--gray-100)'}`, flexWrap:'wrap' }}>
-                  <div style={{ width:60, fontSize:13, fontWeight:700, color: d.active ? 'var(--dark)' : 'var(--gray-500)' }}>{d.label}</div>
-                  <div style={{ display:'flex', alignItems:'center', gap:8, cursor:'pointer' }} onClick={() => setSchedule(prev => prev.map((s,j) => j===i ? { ...s, active:!s.active } : s))}>
-                    <div style={{ width:36, height:20, borderRadius:10, background: d.active ? 'var(--pink)' : 'var(--gray-200)', position:'relative', transition:'background .2s' }}>
-                      <div style={{ position:'absolute', top:2, left: d.active ? 17 : 2, width:16, height:16, borderRadius:'50%', background:'#fff', boxShadow:'0 1px 3px rgba(0,0,0,.2)', transition:'left .2s' }} />
-                    </div>
-                    <span style={{ fontSize:12, fontWeight:600, color: d.active ? 'var(--pink-dark)' : 'var(--gray-500)', minWidth:50 }}>{d.active ? 'Ажиллана' : 'Амарна'}</span>
-                  </div>
-                  {d.active && (
-                    <div style={{ display:'flex', alignItems:'center', gap:8, flexWrap:'wrap' }}>
-                      <TimeSelect value={d.start} onChange={v => setSchedule(prev => prev.map((s,j) => j===i ? { ...s, start:v } : s))} style={inp} />
-                      <span style={{ color:'var(--gray-500)', fontSize:13, fontWeight:600 }}>—</span>
-                      <TimeSelect value={d.end} onChange={v => setSchedule(prev => prev.map((s,j) => j===i ? { ...s, end:v } : s))} style={inp} />
-                    </div>
-                  )}
-                </div>
-              ))}
-            </div>
+            <WeekScheduleEditor schedule={schedule} setSchedule={setSchedule} />
             <div style={{ display:'flex', justifyContent:'flex-end', marginTop:18 }}>
               <button onClick={save} disabled={saving}
                 style={{ padding:'11px 30px', borderRadius:50, border:'none', background:'linear-gradient(135deg,#FF3399,#FF66B2)', color:'#fff', fontSize:14, fontWeight:700, cursor:'pointer', opacity: saving?0.6:1 }}>

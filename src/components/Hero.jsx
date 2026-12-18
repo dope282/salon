@@ -3,6 +3,8 @@ import { useEffect, useState } from 'react';
 import { useUI } from '@/contexts/UIContext';
 import { supabase } from '@/lib/supabase';
 import RotatingImage from '@/components/RotatingImage';
+import { findDayOff } from '@/lib/daysOff';
+import { dayRanges, toHHMM } from '@/lib/schedule';
 
 const DEFAULT_IMG = 'https://images.unsplash.com/photo-1560066984-138dadb4c035?w=700&q=85&auto=format&fit=crop';
 const TIMES_DEFAULT = ['09:00','10:00','11:00','12:00','13:00','14:00','16:00','17:00'];
@@ -19,7 +21,7 @@ const generateSlots = (start, end, stepMin = 60) => {
 };
 
 // Хамгийн ойр сул цагийг бүх артистаас тооцоолох (14 хоногийн дотор)
-const findNearestSlot = (artists, schedMap, booked) => {
+const findNearestSlot = (artists, schedMap, booked, daysOff = []) => {
   const now = new Date();
   const nowMins = now.getHours() * 60 + now.getMinutes();
   for (let off = 0; off < 14; off++) {
@@ -31,7 +33,8 @@ const findNearestSlot = (artists, schedMap, booked) => {
     for (const a of artists) {
       const sched = schedMap[a.id]?.find(s => s.day_of_week === dow);
       if (sched && !sched.is_active) continue;
-      const slots = sched ? generateSlots(sched.start_time, sched.end_time, 60) : TIMES_DEFAULT;
+      if (findDayOff(daysOff, a.id, ds)) continue; // тодорхой өдрийн амралт / салон хаалттай
+      const slots = sched ? dayRanges(sched).flatMap(r => generateSlots(toHHMM(r.start), toHHMM(r.end), 60)) : TIMES_DEFAULT;
       for (const t of slots) {
         const [h, mn] = t.split(':').map(Number);
         if (isToday && h * 60 + mn <= nowMins) continue;
@@ -67,11 +70,12 @@ export default function Hero() {
       const maxDay = new Date(today); maxDay.setDate(today.getDate() + 14);
       const maxStr = `${maxDay.getFullYear()}-${String(maxDay.getMonth()+1).padStart(2,'0')}-${String(maxDay.getDate()).padStart(2,'0')}`;
 
-      const [{ data: aData }, { data: schedData }, { data: bkData }] = await Promise.all([
+      const [{ data: aData }, { data: schedData }, { data: bkData }, { data: offData }] = await Promise.all([
         supabase.from('artists').select('id, name').eq('active', true).order('id'),
         supabase.from('artist_schedules').select('*'),
         supabase.from('bookings').select('artist_name, booking_date, booking_time')
           .neq('status', 'cancelled').gte('booking_date', todayStr).lte('booking_date', maxStr),
+        supabase.from('days_off').select('artist_id, off_date').gte('off_date', todayStr).lte('off_date', maxStr),
       ]);
       if (!aData?.length) return;
 
@@ -80,7 +84,7 @@ export default function Hero() {
       const booked = {};
       (bkData || []).forEach(b => { const k = `${b.artist_name}|${b.booking_date}`; if (!booked[k]) booked[k] = new Set(); booked[k].add(b.booking_time); });
 
-      setNextSlot(findNearestSlot(aData, schedMap, booked));
+      setNextSlot(findNearestSlot(aData, schedMap, booked, offData || []));
     })();
   }, []);
 

@@ -46,7 +46,7 @@ export default function Trainings() {
       setPlacing(false);
       if (!res.ok) { showToast('QPay алдаа: ' + (data.error || ''), 'err'); return; }
       setEnrollT(null); setSelected(null);
-      setQr({ ...data, recordId: order.id, table: 'product_orders', amount: charge, title: `🎓 ${t.title}` });
+      setQr({ ...data, recordId: order.id, table: 'product_orders', amount: data.amount ?? charge, title: `🎓 ${t.title}` });
     } catch {
       setPlacing(false); showToast('QPay-тэй холбогдсонгүй', 'err');
     }

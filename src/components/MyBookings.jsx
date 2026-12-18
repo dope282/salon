@@ -9,6 +9,7 @@ const STATUS_LABEL = {
   confirmed: { label: 'Баталгаажсан',  color: 'bg-green-100 text-green-700'  },
   cancelled: { label: 'Цуцлагдсан',    color: 'bg-red-100 text-red-500'      },
   completed: { label: 'Дууссан',        color: 'bg-gray-100 text-pink-400'    },
+  no_show:   { label: 'Ирээгүй',        color: 'bg-purple-100 text-purple-700' },
 };
 
 export default function MyBookings() {

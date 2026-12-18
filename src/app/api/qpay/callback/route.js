@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { checkPayment } from '@/lib/qpay';
 import { supabaseAdmin } from '@/lib/supabaseAdmin';
+import { markPaid } from '@/lib/qpayPaid';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -20,11 +21,7 @@ export async function GET(req) {
     if (!rec?.qpay_invoice_id) return NextResponse.json({ error: 'invoice олдсонгүй' }, { status: 404 });
 
     const result = await checkPayment(rec.qpay_invoice_id);
-    if (result.paid) {
-      const upd = { paid: true, paid_at: new Date().toISOString() };
-      upd.status = tbl === 'bookings' ? 'confirmed' : 'paid';
-      await supabaseAdmin.from(tbl).update(upd).eq('id', recordId);
-    }
+    if (result.paid) await markPaid(tbl, recordId);
     return NextResponse.json({ message: 'SUCCESS' });
   } catch (e) {
     return NextResponse.json({ error: e.message }, { status: 500 });

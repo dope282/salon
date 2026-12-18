@@ -4,6 +4,8 @@ import { useAuth } from '@/contexts/AuthContext';
 import { useUI }   from '@/contexts/UIContext';
 import { supabase } from '@/lib/supabase';
 import { CATEGORIES_KEY, parseCategories } from '@/lib/bookingCategories';
+import { ymd, findDayOff } from '@/lib/daysOff';
+import { dayRanges, rangeGaps, fmtRanges } from '@/lib/schedule';
 
 const SERVICES_FB = [
   { name:'Lash Extension', price:45000, ico:'👁️' },
@@ -48,6 +50,7 @@ export default function BookingModal() {
   const [pkgSvcs,         setPkgSvcs]         = useState({});
   const [artistSchedules, setArtistSchedules] = useState({});
   const [catsRaw,         setCatsRaw]         = useState(null); // site_settings.booking_categories
+  const [daysOff,         setDaysOff]         = useState([]);   // days_off: тодорхой огноогоор амрах / салон хаалттай
   const [bookedSlots,     setBookedSlots]     = useState({}); // { 'artistName|YYYY-MM-DD': [{start,end} мин] }
   const [qr, setQr]       = useState(null);   // QPay { qr_image, urls, bookingId, slotKey, slotStart, slotEnd }
   const [qrPaid, setQrPaid] = useState(false); // төлбөр амжилттай (хэрэглэгч өөрөө хаана)
@@ -60,9 +63,12 @@ export default function BookingModal() {
     const todayStr = new Date().toISOString().split('T')[0];
     const maxDay   = new Date(); maxDay.setDate(maxDay.getDate() + BOOKING_DAYS);
     const maxStr   = maxDay.toISOString().split('T')[0];
-    const { data: bkData } = await supabase
-      .from('bookings').select('artist_name, booking_date, booking_time, duration_min')
-      .neq('status', 'cancelled').gte('booking_date', todayStr).lte('booking_date', maxStr);
+    const [{ data: bkData }, { data: offData }] = await Promise.all([
+      supabase.from('bookings').select('artist_name, booking_date, booking_time, duration_min')
+        .neq('status', 'cancelled').gte('booking_date', todayStr).lte('booking_date', maxStr),
+      supabase.from('days_off').select('artist_id, off_date, reason').gte('off_date', todayStr).lte('off_date', maxStr),
+    ]);
+    if (offData) setDaysOff(offData);
     if (!bkData) return;
     const bkMap = {};
     bkData.forEach(b => {
@@ -148,8 +154,10 @@ export default function BookingModal() {
       supabase.from('bookings').select('artist_name, booking_date, booking_time, duration_min')
         .neq('status', 'cancelled').gte('booking_date', todayStr).lte('booking_date', maxStr),
       supabase.from('site_settings').select('value').eq('key', CATEGORIES_KEY).maybeSingle(),
-    ]).then(([{ data: aData }, { data: sData }, { data: asData }, { data: apData }, { data: pkgData }, { data: psData }, { data: schedData }, { data: bkData }, { data: catData }]) => {
+      supabase.from('days_off').select('artist_id, off_date, reason').gte('off_date', todayStr).lte('off_date', maxStr),
+    ]).then(([{ data: aData }, { data: sData }, { data: asData }, { data: apData }, { data: pkgData }, { data: psData }, { data: schedData }, { data: bkData }, { data: catData }, { data: offData }]) => {
       if (aData?.length) setArtists(aData);
+      setDaysOff(offData || []);
       setCatsRaw(catData?.value || null);
       if (sData?.length) {
         setServices(sData.map(s => ({ id: s.id, name: s.name_mn, price: s.price_from, ico: s.emoji, img: s.image_url, duration: s.duration_min, deposit: s.deposit || 0 })));
@@ -291,7 +299,19 @@ export default function BookingModal() {
       total_price: total, deposit_amount: bk.pay === 'qpay' ? charge : 0,
       status: 'pending', user_id: user?.id || null,
     }]).select('id').single();
-    if (error) { setLoading(false); showToast('Алдаа гарлаа. Дахин оролдоно уу.', 'err'); return; }
+    if (error) {
+      setLoading(false);
+      // Сервер цагийг шалгаад татгалзсан (давхцал, ажлын бус цаг г.м.) — шинэ мэдээлэл татаж цаг сонголт руу буцаана
+      if (error.code === 'SLOT_TAKEN' || error.code === 'BOOKING_INVALID') {
+        showToast(error.message, 'err');
+        refreshBookedSlots();
+        setBk(b => ({ ...b, time: null }));
+        setStep(3);
+      } else {
+        showToast('Алдаа гарлаа. Дахин оролдоно уу.', 'err');
+      }
+      return;
+    }
     // Шинэ захиалгыг local интервалд нэмэх (дараагийн хэрэглэгч нэн даруй харна)
     let slotKey = null, slotStart = null, slotEnd = null;
     if (bk.art && dateStr && bk.time) {
@@ -325,7 +345,7 @@ export default function BookingModal() {
           return;
         }
         setQrPaid(false);
-        setQr({ ...data, bookingId: inserted.id, amount: charge, slotKey, slotStart, slotEnd });
+        setQr({ ...data, bookingId: inserted.id, amount: data.amount ?? charge, slotKey, slotStart, slotEnd });
       } catch (err) {
         setLoading(false);
         await cleanupBooking();
@@ -356,6 +376,13 @@ export default function BookingModal() {
     return sched.find(s => s.day_of_week === dayOfWeek) || null;
   };
 
+  // Тодорхой огноогоор амрах эсэх (артист амрах эсвэл салон хаалттай)
+  const getDayOff = (dateObj) => {
+    if (!dateObj) return null;
+    const artist = artists.find(a => a.name === bk.art);
+    return findDayOff(daysOff, artist?.id ?? null, ymd(dateObj));
+  };
+
   // Тухайн артист + өдрийн завгүй интервалууд [{start,end} мин]
   const getBusyIntervals = (dateObj) => {
     if (!bk.art || !dateObj) return [];
@@ -370,8 +397,13 @@ export default function BookingModal() {
     // 1. Артистын ажиллах цаг (хуваарьтай бол түүгээр, үгүй бол default)
     const daySched = getArtistDaySched(bk.date.getDay());
     if (daySched && !daySched.is_active) return { available: [], booked: [] };
-    const winStart = timeToMin(daySched ? daySched.start_time : WORK_START);
-    const winEnd   = timeToMin(daySched ? daySched.end_time   : WORK_END);
+    if (getDayOff(bk.date)) return { available: [], booked: [] };
+    // Нэг өдөрт хэд хэдэн ажлын цаг байж болно; хоорондох завсрыг "завгүй" гэж тооцно
+    const ranges   = dayRanges(daySched, WORK_START, WORK_END);
+    if (!ranges.length) return { available: [], booked: [] };
+    const winStart = ranges[0].start;
+    const winEnd   = ranges[ranges.length - 1].end;
+    const closed   = rangeGaps(ranges);
 
     // 2. Өнөөдрийн буфер (одооноос LEAD_MIN-ийн дотор захиалах боломжгүй)
     const todayMid = new Date(); todayMid.setHours(0,0,0,0);
@@ -379,7 +411,8 @@ export default function BookingModal() {
     const nowMins  = new Date().getHours() * 60 + new Date().getMinutes();
 
     // 3. Завгүй интервалууд + шинэ үйлчилгээний үргэлжлэх хугацаа
-    const busy   = getBusyIntervals(bk.date);
+    const realBusy = getBusyIntervals(bk.date);
+    const busy   = [...realBusy, ...closed];
     const dur    = newDuration();
     const overlaps = (s, e) => busy.some(b => s < b.end && b.start < e);
 
@@ -390,7 +423,7 @@ export default function BookingModal() {
     // Захиалагдсан цагуудыг (харуулахад) 30 минут тутмаар тэмдэглэнэ
     const bookedList = [];
     for (let s = winStart; s + dur <= winEnd; s += SLOT_STEP) {
-      if (s >= minStart && overlaps(s, s + dur)) bookedList.push(minToTime(s));
+      if (s >= minStart && realBusy.some(b => s < b.end && b.start < s + dur)) bookedList.push(minToTime(s));
     }
 
     // Сул завсрын эхлэлүүд: өдрийн эхлэх цаг (өнөөдөр бол одоо + буферээс хойшхи эхний 30 минутын цаг)
@@ -434,11 +467,12 @@ export default function BookingModal() {
       const isT    = dt.toDateString() === today.toDateString();
       const isSel  = bk.date && dt.toDateString() === bk.date.toDateString();
       const daySched = getArtistDaySched(dt.getDay());
-      const isOff  = daySched ? !daySched.is_active : false;
+      const offRow = getDayOff(dt);
+      const isOff  = (daySched ? !daySched.is_active : false) || !!offRow;
       const disabled = past || beyond || isOff;
       cells.push(
         <button key={d} onClick={() => !disabled && pickDay(d)} disabled={disabled}
-          title={isOff ? 'Артист амарна' : beyond ? `${BOOKING_DAYS} хоногоос хэтэрсэн` : ''}
+          title={offRow ? (offRow.artist_id == null ? 'Салон амарна' : 'Артист амарна') + (offRow.reason ? ` — ${offRow.reason}` : '') : isOff ? 'Артист амарна' : beyond ? `${BOOKING_DAYS} хоногоос хэтэрсэн` : ''}
           className={`cal-d aspect-square rounded-full border-none text-xs flex items-center justify-center transition-all ${disabled ? 'cursor-not-allowed' : 'cursor-pointer'} ${isSel ? 'cal-sel' : isT && !disabled ? 'cal-today' : isOff ? 'bg-red-50 !text-red-300' : beyond || past ? '!text-pink-200' : 'bg-transparent text-pink-200'}`}>
           {d}
         </button>
@@ -704,9 +738,11 @@ export default function BookingModal() {
                 <div className="text-xs font-bold text-pink-400 uppercase tracking-[1px] mb-3.5">
                   Цаг сонгох
                   {bk.date && (() => {
+                    const off = getDayOff(bk.date);
+                    if (off) return <span className="ml-2 text-red-400 font-normal normal-case">{off.artist_id == null ? 'Салон энэ өдөр амарна' : 'Энэ өдөр амарна'}</span>;
                     const ds = getArtistDaySched(bk.date.getDay());
                     return ds?.is_active
-                      ? <span className="ml-2 text-green-600 font-normal normal-case">{ds.start_time} – {ds.end_time}</span>
+                      ? <span className="ml-2 text-green-600 font-normal normal-case">{fmtRanges(dayRanges(ds, WORK_START, WORK_END))}</span>
                       : ds ? <span className="ml-2 text-red-400 font-normal normal-case">Энэ өдөр амарна</span>
                       : null;
                   })()}

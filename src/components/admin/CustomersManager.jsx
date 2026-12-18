@@ -7,6 +7,7 @@ const STATUS_COLORS = {
   confirmed: { bg:'#EFF6FF', color:'#1D4ED8', label:'Баталгаажсан' },
   completed: { bg:'#F0FDF4', color:'#15803D', label:'Дууссан' },
   cancelled: { bg:'#FFF1F2', color:'#BE123C', label:'Цуцалсан' },
+  no_show:   { bg:'#F5F3FF', color:'#6B21A8', label:'Ирээгүй' },
 };
 
 export default function CustomersManager({ showToast }) {
@@ -51,10 +52,11 @@ export default function CustomersManager({ showToast }) {
       const total     = c.bookings.length;
       const completed = c.bookings.filter(b => b.status === 'completed').length;
       const upcoming  = c.bookings.filter(b => b.status === 'pending' || b.status === 'confirmed').length;
-      const spent     = c.bookings.filter(b => b.status !== 'cancelled').reduce((s,b) => s + (b.total_price || 0), 0);
+      const noShow    = c.bookings.filter(b => b.status === 'no_show').length;
+      const spent     = c.bookings.filter(b => b.status !== 'cancelled' && b.status !== 'no_show').reduce((s,b) => s + (b.total_price || 0), 0);
       const dates     = c.bookings.map(b => b.booking_date).filter(Boolean).sort();
       const lastVisit = dates[dates.length - 1] || null;
-      return { ...c, total, completed, upcoming, spent, lastVisit };
+      return { ...c, total, completed, upcoming, noShow, spent, lastVisit };
     }).sort((a, b) => b.completed - a.completed || b.total - a.total);
   }, [bookings]);
 
@@ -67,7 +69,7 @@ export default function CustomersManager({ showToast }) {
   }, [customers, search]);
 
   const totalCompleted = bookings.filter(b => b.status === 'completed').length;
-  const totalRevenue   = bookings.filter(b => b.status !== 'cancelled').reduce((s,b) => s + (b.total_price || 0), 0);
+  const totalRevenue   = bookings.filter(b => b.status !== 'cancelled' && b.status !== 'no_show').reduce((s,b) => s + (b.total_price || 0), 0);
 
   const inp = { padding: '9px 13px', borderRadius: 10, border: '1.5px solid var(--gray-200)', fontSize: 13, fontFamily: 'Inter,sans-serif', outline: 'none', color: 'var(--dark)', background: '#fff' };
 
@@ -150,6 +152,7 @@ export default function CustomersManager({ showToast }) {
                         <td style={{ padding: '12px 14px', whiteSpace: 'nowrap' }}>
                           <span style={{ fontWeight: 700, color: 'var(--dark)' }}>{c.total}</span>
                           {c.upcoming > 0 && <span style={{ fontSize: 11, color: '#1D4ED8', marginLeft: 6 }}>({c.upcoming} удахгүй)</span>}
+                          {c.noShow > 0 && <span style={{ fontSize: 11, fontWeight: 700, color: '#6B21A8', marginLeft: 6 }}>⚠ {c.noShow} ирээгүй</span>}
                         </td>
 
                         {/* Completed count — key metric */}
@@ -199,6 +202,7 @@ export default function CustomersManager({ showToast }) {
                                       <option value="confirmed">Баталгаажсан</option>
                                       <option value="completed">Дууссан</option>
                                       <option value="cancelled">Цуцалсан</option>
+                                      <option value="no_show">Ирээгүй</option>
                                     </select>
                                   </div>
                                 );

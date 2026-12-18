@@ -6,14 +6,15 @@ function formatDT(date, time) {
   const d = new Date(date);
   return `${d.getMonth()+1}-р сар ${d.getDate()}, ${time||''}`;
 }
-function badgeCls(s){ return {pending:'pend',confirmed:'ok',completed:'info',cancelled:'fail'}[s]||'pend' }
-function statusMn(s){ return {pending:'Хүлээгдэж байна',confirmed:'Батлагдсан',completed:'Дууссан',cancelled:'Цуцлагдсан'}[s]||s }
+function badgeCls(s){ return {pending:'pend',confirmed:'ok',completed:'info',cancelled:'fail',no_show:'fail'}[s]||'pend' }
+function statusMn(s){ return {pending:'Хүлээгдэж байна',confirmed:'Батлагдсан',completed:'Дууссан',cancelled:'Цуцлагдсан',no_show:'Ирээгүй'}[s]||s }
 
 const STATUS_COLOR = {
   pending:   { bg:'#FFF7ED', border:'#FB923C', text:'#C2410C', dot:'#F97316' },
   confirmed: { bg:'#F0FDF4', border:'#4ADE80', text:'#15803D', dot:'#22C55E' },
   completed: { bg:'#EFF6FF', border:'#60A5FA', text:'#1D4ED8', dot:'#3B82F6' },
   cancelled: { bg:'#FEF2F2', border:'#FCA5A5', text:'#B91C1C', dot:'#EF4444' },
+  no_show:   { bg:'#F5F3FF', border:'#A78BFA', text:'#5B21B6', dot:'#8B5CF6' },
 };
 
 const HOURS = Array.from({ length: 10 }, (_, i) => i + 9); // 09:00–18:00
@@ -165,7 +166,7 @@ export default function Dashboard({ bookings, onSwitchView }) {
   const today     = new Date().toISOString().split('T')[0];
   const todayBks  = bookings.filter(b => b.booking_date === today && b.status !== 'cancelled');
   const pendingBks= bookings.filter(b => b.status === 'pending');
-  const totalRev  = bookings.filter(b => b.status !== 'cancelled').reduce((s,b) => s+(b.total_price||0), 0);
+  const totalRev  = bookings.filter(b => b.status !== 'cancelled' && b.status !== 'no_show').reduce((s,b) => s+(b.total_price||0), 0);
 
   // Ойрын захиалгууд — цуцлаагүй, одооноос хойшхи, захиалсан цагаар нь эрэмбэлж хамгийн ойрыг нь
   const now = new Date();

@@ -1,7 +1,8 @@
 'use client';
 import { useState, useEffect, useRef } from 'react';
 import { supabase } from '@/lib/supabase';
-import TimeSelect from '@/components/admin/TimeSelect';
+import WeekScheduleEditor from '@/components/admin/WeekScheduleEditor';
+import { defaultWeek, dayFromRow, rowFromDay } from '@/lib/schedule';
 
 const EMPTY = {
   name: '', specialty_mn: '', email: '', rating: '5.0',
@@ -9,13 +10,7 @@ const EMPTY = {
   pay_qpay: true, pay_cash: false,
 };
 
-const DAYS = [
-  { day:1, label:'Даваа' }, { day:2, label:'Мягмар' }, { day:3, label:'Лхагва' },
-  { day:4, label:'Пүрэв' }, { day:5, label:'Баасан' }, { day:6, label:'Бямба' }, { day:0, label:'Ням' },
-];
-const DEFAULT_SCHEDULE = DAYS.map(d => ({
-  ...d, active: d.day >= 1 && d.day <= 5, start: '09:00', end: '18:00',
-}));
+const DEFAULT_SCHEDULE = defaultWeek();
 
 export default function ArtistsManager({ showToast }) {
   const [artists,          setArtists]          = useState([]);
@@ -68,7 +63,7 @@ export default function ArtistsManager({ showToast }) {
       data.forEach(r => { dbMap[r.day_of_week] = r; });
       setSchedule(DEFAULT_SCHEDULE.map(d => {
         const r = dbMap[d.day];
-        return r ? { ...d, active: r.is_active, start: r.start_time, end: r.end_time } : d;
+        return dayFromRow(d, r);
       }));
     } else {
       setSchedule([...DEFAULT_SCHEDULE]);
@@ -127,7 +122,7 @@ export default function ArtistsManager({ showToast }) {
         toInsert.push(supabase.from('artist_services').insert(selServices.map(sid => ({ artist_id: artistId, service_id: sid }))));
       // Always save full schedule (7 days)
       toInsert.push(supabase.from('artist_schedules').insert(
-        schedule.map(d => ({ artist_id: artistId, day_of_week: d.day, start_time: d.start, end_time: d.end, is_active: d.active }))
+        schedule.map(d => rowFromDay(artistId, d))
       ));
       await Promise.all(toInsert);
     }
@@ -380,35 +375,7 @@ export default function ArtistsManager({ showToast }) {
             <label style={{ fontSize: 12, fontWeight: 600, color: 'var(--gray-500)', display: 'block', marginBottom: 12, textTransform: 'uppercase', letterSpacing: .8 }}>
               📅 Ажиллах цагийн хуваарь
             </label>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-              {schedule.map((d, i) => (
-                <div key={d.day} style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '10px 14px', borderRadius: 12, background: d.active ? '#fff' : 'var(--gray-100)', border: `1.5px solid ${d.active ? 'var(--gray-200)' : 'var(--gray-100)'}`, flexWrap: 'wrap', transition: 'all .2s' }}>
-                  {/* Day name */}
-                  <div style={{ width: 70, fontSize: 13, fontWeight: 700, color: d.active ? 'var(--dark)' : 'var(--gray-500)', flexShrink: 0 }}>
-                    {d.label}
-                  </div>
-                  {/* Toggle */}
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }} onClick={() => setSchedule(prev => prev.map((s, j) => j === i ? { ...s, active: !s.active } : s))}>
-                    <div style={{ width: 36, height: 20, borderRadius: 10, background: d.active ? 'var(--pink)' : 'var(--gray-200)', position: 'relative', transition: 'background .2s', flexShrink: 0 }}>
-                      <div style={{ position: 'absolute', top: 2, left: d.active ? 17 : 2, width: 16, height: 16, borderRadius: '50%', background: '#fff', boxShadow: '0 1px 3px rgba(0,0,0,.2)', transition: 'left .2s' }} />
-                    </div>
-                    <span style={{ fontSize: 12, fontWeight: 600, color: d.active ? 'var(--pink-dark)' : 'var(--gray-500)', minWidth: 50 }}>{d.active ? 'Ажиллана' : 'Амарна'}</span>
-                  </div>
-                  {/* Time inputs */}
-                  {d.active && (
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                      <TimeSelect value={d.start}
-                        onChange={v => setSchedule(prev => prev.map((s, j) => j === i ? { ...s, start: v } : s))}
-                        style={{ padding: '6px 10px', borderRadius: 8, border: '1.5px solid var(--gray-200)', fontSize: 13, outline: 'none', fontFamily: 'Inter,sans-serif', background: '#fff', color: 'var(--dark)', cursor: 'pointer' }} />
-                      <span style={{ color: 'var(--gray-500)', fontSize: 13, fontWeight: 600 }}>—</span>
-                      <TimeSelect value={d.end}
-                        onChange={v => setSchedule(prev => prev.map((s, j) => j === i ? { ...s, end: v } : s))}
-                        style={{ padding: '6px 10px', borderRadius: 8, border: '1.5px solid var(--gray-200)', fontSize: 13, outline: 'none', fontFamily: 'Inter,sans-serif', background: '#fff', color: 'var(--dark)', cursor: 'pointer' }} />
-                    </div>
-                  )}
-                </div>
-              ))}
-            </div>
+            <WeekScheduleEditor schedule={schedule} setSchedule={setSchedule} />
           </div>
 
           {/* ── Photo ── */}

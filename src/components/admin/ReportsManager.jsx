@@ -6,9 +6,10 @@ const STATUS = {
   confirmed: { label: 'Баталгаажсан',  color: '#3B82F6' },
   completed: { label: 'Дууссан',        color: '#22C55E' },
   cancelled: { label: 'Цуцлагдсан',     color: '#EF4444' },
+  no_show:   { label: 'Ирээгүй',        color: '#8B5CF6' },
 };
 
-const STATUS_MN = { pending:'Хүлээгдэж байна', confirmed:'Баталгаажсан', completed:'Дууссан', cancelled:'Цуцлагдсан' };
+const STATUS_MN = { pending:'Хүлээгдэж байна', confirmed:'Баталгаажсан', completed:'Дууссан', cancelled:'Цуцлагдсан', no_show:'Ирээгүй' };
 const METHOD_MN = { qpay:'QPay', card:'Карт', cash:'Бэлэн' };
 
 export default function ReportsManager({ bookings }) {
@@ -52,7 +53,7 @@ export default function ReportsManager({ bookings }) {
       const d = new Date(b.created_at || b.booking_date);
       return d >= from;
     });
-    const active = inRange.filter(b => b.status !== 'cancelled');
+    const active = inRange.filter(b => b.status !== 'cancelled' && b.status !== 'no_show');
 
     const revenue = active.reduce((s, b) => s + (b.total_price || 0), 0);
     const completed = inRange.filter(b => b.status === 'completed').length;

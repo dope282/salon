@@ -3,6 +3,15 @@
 // JWT identity дээр үндэслэн эрхийг (RLS-ийн оронд) шалгана. ЗӨВХӨН серверт.
 import { randomUUID } from 'crypto';
 import { query } from './db';
+import { onBookingStatus } from './sms';
+import { guardedBookingInsert, checkBookingUpdate, expireStaleHolds } from './bookingGuard';
+import { logBooking, actorLabel, TRACKED } from './bookingLog';
+
+// Захиалгын статус өөрчлөгдсөний дараа SMS-ийг ард нь илгээнэ (хариуг удаашруулахгүй)
+const fireBookingSms = (ids, status) => {
+  if (!ids?.length || !['confirmed', 'cancelled'].includes(status)) return;
+  onBookingStatus(ids, status).catch(() => {});
+};
 
 // ── Хүснэгтийн тодорхойлолт (баганын whitelist) ──
 const SCHEMA = {
@@ -57,9 +66,28 @@ const SCHEMA = {
   },
   artist_schedules: {
     pk: 'id', pkType: 'int',
-    cols: ['id','artist_id','day_of_week','start_time','end_time','is_active'],
+    cols: ['id','artist_id','day_of_week','start_time','end_time','ranges','is_active'],
     json: [], bool: ['is_active'],
     read: 'public', insert: 'adminOrArtistSchedule', update: 'adminOrArtistSchedule', delete: 'adminOrArtistSchedule',
+  },
+  days_off: {
+    pk: 'id', pkType: 'int',
+    cols: ['id','artist_id','off_date','reason','created_at'],
+    json: [], bool: [], dt: ['created_at'],
+    // Салон хаалттай өдөр (artist_id NULL)-ийг зөвхөн админ нэмнэ; артист өөрийнхөө амралтыг л удирдана
+    read: 'public', insert: 'adminOrArtistSchedule', update: 'adminOrArtistSchedule', delete: 'adminOrArtistSchedule',
+  },
+  booking_logs: {
+    pk: 'id', pkType: 'int',
+    cols: ['id','booking_id','action','from_status','to_status','changes','actor','created_at'],
+    json: [], bool: [], dt: ['created_at'],
+    read: 'admin', insert: 'admin', update: 'admin', delete: 'admin',
+  },
+  sms_logs: {
+    pk: 'id', pkType: 'int',
+    cols: ['id','booking_id','kind','phone','message','status','error','created_at'],
+    json: [], bool: [], dt: ['created_at'],
+    read: 'admin', insert: 'admin', update: 'admin', delete: 'admin',
   },
   artist_services: {
     pk: null, composite: ['artist_id','service_id'],
@@ -239,6 +267,8 @@ async function doSelect(meta, table, desc, identity) {
     plainCols.forEach((c) => assertCol(meta, c));
   }
 
+  // Сул цаг уншихаас өмнө хугацаа нь дууссан QPay түр захиалгыг чөлөөлнө (минутад 1 удаа)
+  if (table === 'bookings') await expireStaleHolds();
   const pol = await readPolicy(meta, table, plainCols, identity);
   if (pol.empty) return { data: desc.single ? null : [], error: null };
 
@@ -287,6 +317,15 @@ async function doInsert(meta, table, desc, identity) {
   rows = rows.map((row) => {
     const out = { ...row, ...(pol.forcedRow || {}) };
     if (meta.pkType === 'uuid' && !out[meta.pk]) out[meta.pk] = randomUUID();
+    // Үйлчлүүлэгч өөрөө төлөгдсөн/баталгаажсан захиалга үүсгэж болохгүй (зөвхөн QPay callback / админ)
+    if (table === 'bookings' && !isAdmin(identity)) {
+      out.status = 'pending'; out.paid = false; out.paid_at = null; out.qpay_invoice_id = null;
+      // Үнэ/урьдчилгааг bookingGuard серверт дахин тооцно — багана заавал INSERT-д орно
+      out.total_price = out.total_price ?? 0; out.deposit_amount = out.deposit_amount ?? 0; out.duration_min = out.duration_min ?? 60;
+    }
+    if (table === 'product_orders' && !isAdmin(identity)) {
+      out.status = 'pending'; out.paid = false; out.paid_at = null; out.qpay_invoice_id = null; out.quantity = 1;
+    }
     return out;
   });
 
@@ -294,8 +333,28 @@ async function doInsert(meta, table, desc, identity) {
   const colSet = [...new Set(rows.flatMap((r) => Object.keys(r)))];
   colSet.forEach((c) => assertCol(meta, c));
   const placeholders = rows.map(() => `(${colSet.map(() => '?').join(', ')})`).join(', ');
-  const params = rows.flatMap((r) => colSet.map((c) => encodeValue(meta, c, r[c] ?? null)));
-  const res = await query(`INSERT INTO ${q(table)} (${colSet.map(q).join(', ')}) VALUES ${placeholders}`, params);
+  const insertSql = `INSERT INTO ${q(table)} (${colSet.map(q).join(', ')}) VALUES ${placeholders}`;
+  // params-ийг дуудах үед бүтээнэ (guard үргэлжлэх хугацааг засаж болно)
+  const buildParams = () => rows.flatMap((r) => colSet.map((c) => encodeValue(meta, c, r[c] ?? null)));
+
+  let res;
+  if (table === 'bookings') {
+    // Давхар захиалга, ажлын цаг, амралтын өдрийг серверт шалгаж, lock дотор оруулна
+    const g = await guardedBookingInsert(rows, { admin: isAdmin(identity) }, async (conn) => {
+      const [r] = await conn.query(insertSql, buildParams());
+      return r;
+    });
+    if (g.error) return { data: null, error: { message: g.error, code: g.code || 'BOOKING_INVALID' } };
+    res = g.result;
+  } else {
+    res = await query(insertSql, buildParams());
+  }
+  if (table === 'bookings') {
+    // Шууд баталгаажсан захиалга (жишээ нь админ гараар нэмсэн) → баталгаажуулах SMS
+    fireBookingSms(rows.filter((r) => r.status === 'confirmed').map((r) => r.id), 'confirmed');
+    const actor = actorLabel(identity);
+    for (const r of rows) await logBooking({ bookingId: r.id, action: 'created', after: r, actor });
+  }
 
   if (!desc.returning) return { data: null, error: null };
 
@@ -327,7 +386,26 @@ async function doUpdate(meta, table, desc, identity) {
   const setParams = setCols.map((c) => encodeValue(meta, c, vals[c] ?? null));
 
   const where = buildWhere(meta, desc.filters, pol.extraWhere);
+  // Захиалгын статус өөрчлөгдөх мөрүүдийг урьдчилан тодорхойлно (SMS-д)
+  let changedIds = [];
+  let beforeRows = [];
+  if (table === 'bookings') {
+    const rows = await query(
+      `SELECT id, ${TRACKED.map(q).join(', ')} FROM ${q(table)}${where.sql}`, where.params);
+    beforeRows = rows;
+    // Цуцалснаа сэргээх, цаг/артист солих үед давхцал үүсгэхгүй
+    const clashMsg = await checkBookingUpdate(rows, vals);
+    if (clashMsg) return { data: null, error: { message: clashMsg, code: 'SLOT_TAKEN' } };
+    if (['confirmed', 'cancelled'].includes(vals.status)) {
+      changedIds = rows.filter((r) => r.status !== vals.status).map((r) => r.id);
+    }
+  }
   await query(`UPDATE ${q(table)} SET ${setSql}${where.sql}`, [...setParams, ...where.params]);
+  fireBookingSms(changedIds, vals.status);
+  if (beforeRows.length) {
+    const actor = actorLabel(identity);
+    for (const b of beforeRows) await logBooking({ bookingId: b.id, action: 'updated', before: b, after: { ...b, ...vals }, actor });
+  }
   return { data: null, error: null };
 }
 
@@ -343,7 +421,13 @@ async function doDelete(meta, table, desc, identity) {
     extraWhere = pol.extraWhere || [];
   }
   const where = buildWhere(meta, desc.filters, extraWhere);
+  const gone = table === 'bookings'
+    ? await query(`SELECT id, ${TRACKED.map(q).join(', ')} FROM ${q(table)}${where.sql}`, where.params) : [];
   await query(`DELETE FROM ${q(table)}${where.sql}`, where.params);
+  if (gone.length) {
+    const actor = actorLabel(identity);
+    for (const b of gone) await logBooking({ bookingId: b.id, action: 'deleted', before: b, actor });
+  }
   return { data: null, error: null };
 }
 

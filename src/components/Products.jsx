@@ -52,7 +52,7 @@ export default function Products() {
       setPlacing(false);
       if (!res.ok) { showToast('QPay алдаа: ' + (data.error || ''), 'err'); return; }
       setBuyProduct(null);
-      setQr({ ...data, recordId: order.id, table: 'product_orders', amount: p.price || 0, title: `🛍️ ${p.name}` });
+      setQr({ ...data, recordId: order.id, table: 'product_orders', amount: data.amount ?? (p.price || 0), title: `🛍️ ${p.name}` });
     } catch {
       setPlacing(false);
       showToast('QPay-тэй холбогдсонгүй', 'err');

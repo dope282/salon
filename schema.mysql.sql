@@ -163,9 +163,21 @@ CREATE TABLE IF NOT EXISTS artist_schedules (
   day_of_week TINYINT NOT NULL,            -- 0..6 (Ням..Бямба)
   start_time  VARCHAR(8) NOT NULL DEFAULT '09:00',
   end_time    VARCHAR(8) NOT NULL DEFAULT '18:00',
+  ranges      TEXT NULL,                   -- JSON [["09:00","10:00"],["19:00","20:00"]] — NULL бол start–end
   is_active   TINYINT(1) DEFAULT 1,
   UNIQUE KEY uq_sched (artist_id, day_of_week),
   CONSTRAINT fk_sched_art FOREIGN KEY (artist_id) REFERENCES artists(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- 7b. DAYS OFF — тодорхой огноогоор амрах (artist_id NULL = салон хаалттай)
+CREATE TABLE IF NOT EXISTS days_off (
+  id         INT AUTO_INCREMENT PRIMARY KEY,
+  artist_id  INT NULL,
+  off_date   DATE NOT NULL,
+  reason     VARCHAR(255) NULL,
+  created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+  KEY idx_off_date (off_date),
+  CONSTRAINT fk_off_art FOREIGN KEY (artist_id) REFERENCES artists(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 -- ================================================================
